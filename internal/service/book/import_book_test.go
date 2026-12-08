@@ -20,6 +20,7 @@ import (
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/0utl1er-tech/phox-customer/internal/customfields"
 	"github.com/0utl1er-tech/phox-customer/internal/service/book"
+	"github.com/0utl1er-tech/phox-customer/internal/testutil"
 )
 
 // fakeDBTX は sqlc の DBTX を満たす最小 fake。ImportBook が使うクエリは
@@ -81,7 +82,7 @@ func TestImportBook_CountsAndLineNumbers(t *testing.T) {
 		"Carol," + dupID + "\n" +
 		"Dave," + dupID + "\n"
 
-	resp, err := svc.ImportBook(context.Background(), connect.NewRequest(&bookv1.ImportBookRequest{
+	resp, err := svc.ImportBook(testutil.AuthContext(t, "import-book-test-owner", "owner@test.com"), connect.NewRequest(&bookv1.ImportBookRequest{
 		FileName:    "import-test.csv",
 		FileContent: []byte(csv),
 		OwnerId:     "import-book-test-owner",
@@ -134,7 +135,7 @@ func importCSV(t *testing.T, csv string) (*fakeDBTX, *bookv1.ImportBookResponse)
 	t.Helper()
 	fake := &fakeDBTX{insertedCustomerIDs: map[uuid.UUID]bool{}}
 	svc := book.NewBookService(db.New(fake), nil)
-	resp, err := svc.ImportBook(context.Background(), connect.NewRequest(&bookv1.ImportBookRequest{
+	resp, err := svc.ImportBook(testutil.AuthContext(t, "import-book-test-owner", "owner@test.com"), connect.NewRequest(&bookv1.ImportBookRequest{
 		FileName:    "custom-fields-test.csv",
 		FileContent: []byte(csv),
 		OwnerId:     "import-book-test-owner",

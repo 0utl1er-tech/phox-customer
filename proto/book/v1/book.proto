@@ -68,6 +68,7 @@ message ListBooksResponse {
 
 message CreateBookRequest {
   string name = 1 [(buf.validate.field).string.min_len = 1];
+  // サーバーは無視する。owner は常にトークンの本人。
   string owner_id = 2;
 }
 
@@ -96,6 +97,8 @@ message DeleteBookResponse {}
 message ImportBookRequest {
   string file_name = 1;
   bytes file_content = 2;
+  // サーバーは無視する。owner は常にトークンの本人 (画面は今も送ってくるが、
+  // 他人を owner にした Book を作れないようにする。2026-12 権限の穴ふさぎ)。
   string owner_id = 3;
 }
 

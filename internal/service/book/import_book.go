@@ -13,13 +13,22 @@ import (
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/0utl1er-tech/phox-customer/internal/customfields"
 	"github.com/0utl1er-tech/phox-customer/internal/search"
+	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
 func (s *BookService) ImportBook(ctx context.Context, req *connect.Request[bookv1.ImportBookRequest]) (*connect.Response[bookv1.ImportBookResponse], error) {
-	if req.Msg.GetFileName() == "" || req.Msg.GetFileContent() == nil || req.Msg.GetOwnerId() == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("file_name, file_content, and owner_id are required"))
+	// owner は常にトークンの本人。リクエストの owner_id は無視する
+	// (以前はその値で owner を決めていたので、他人名義の Book を作れた)。
+	payload, err := auth.AuthorizeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ownerID := payload.Subject()
+
+	if req.Msg.GetFileName() == "" || req.Msg.GetFileContent() == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("file_name and file_content are required"))
 	}
 
 	// Create a new book
@@ -29,7 +38,7 @@ func (s *BookService) ImportBook(ctx context.Context, req *connect.Request[bookv
 		ID:   bookID,
 		Name: bookName,
 	}
-	_, err := s.queries.CreateBook(ctx, createBookArgs)
+	_, err = s.queries.CreateBook(ctx, createBookArgs)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to create book: %v", err))
 	}
@@ -39,7 +48,7 @@ func (s *BookService) ImportBook(ctx context.Context, req *connect.Request[bookv
 	createPermitArgs := db.CreatePermitParams{
 		ID:     permitID,
 		BookID: bookID,
-		UserID: req.Msg.GetOwnerId(),
+		UserID: ownerID,
 		Role:   db.RoleOwner, // Assuming 'owner' role for the uploader
 	}
 	_, err = s.queries.CreatePermit(ctx, createPermitArgs)
