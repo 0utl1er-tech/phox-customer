@@ -8,7 +8,6 @@ import (
 	userv1 "github.com/0utl1er-tech/phox-customer/gen/pb/user/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -29,13 +28,9 @@ func (s *UserService) UpdateUser(
 		params.Name = pgtype.Text{String: *req.Msg.Name, Valid: true}
 	}
 
-	if req.Msg.CompanyId != nil {
-		companyID, err := uuid.Parse(*req.Msg.CompanyId)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid company_id: %w", err))
-		}
-		params.CompanyID = pgtype.UUID{Bytes: companyID, Valid: true}
-	}
+	// company_id はサーバーで無視する。会社をリクエストで変えられると、
+	// 別の会社のメンバー・メールボックス・キャンペーンへ自分を移せてしまう。
+	// (proto のコメント参照。画面は name しか送っていない)
 
 	dbUser, err := s.queries.UpdateUser(ctx, params)
 	if err != nil {

@@ -13,14 +13,16 @@ func (s *UserService) GetUser(
 	ctx context.Context,
 	req *connect.Request[userv1.GetUserRequest],
 ) (*connect.Response[userv1.GetUserResponse], error) {
-	_, err := auth.AuthorizeUser(ctx)
+	caller, err := s.authorizer.CallerUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	// 同じ会社の人だけ見せる。別の会社の人は「いない」と同じ返事にする
+	// (ID の存在や会社名を探れないように)。
 	dbUser, err := s.queries.GetUser(ctx, req.Msg.GetId())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("user not found: %w", err))
+	if err != nil || dbUser.CompanyID != caller.CompanyID {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("user not found"))
 	}
 
 	protoUser, err := s.convertUserToProto(ctx, dbUser)

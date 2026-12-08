@@ -78,6 +78,8 @@ message User {
 
 message CreateUserRequest {
   string name = 1 [(buf.validate.field).string.max_len = 128];
+  // サーバーは無視する。会社はトークンの本人の User 行から決まり、
+  // リクエストの値では変えられない (2026-12 権限の穴ふさぎ)。
   string company_id = 2 [(buf.validate.field).string.uuid = true];
 }
 
@@ -87,6 +89,7 @@ message CreateUserResponse {
 
 message UpdateUserRequest {
   optional string name = 1 [(buf.validate.field).string.max_len = 128];
+  // サーバーは無視する。会社はリクエストでは変えられない (2026-12 権限の穴ふさぎ)。
   optional string company_id = 2;
 }
 

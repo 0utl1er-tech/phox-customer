@@ -7,6 +7,7 @@ import (
 	userv1 "github.com/0utl1er-tech/phox-customer/gen/pb/user/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/0utl1er-tech/phox-customer/internal/keycloakadmin"
+	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -14,6 +15,7 @@ type UserService struct {
 	queries       *db.Queries
 	keycloakAdmin *keycloakadmin.Client
 	dbPool        *pgxpool.Pool
+	authorizer    *auth.Authorizer
 }
 
 func NewUserService(queries *db.Queries, keycloakAdmin *keycloakadmin.Client, dbPool *pgxpool.Pool) *UserService {
@@ -21,6 +23,7 @@ func NewUserService(queries *db.Queries, keycloakAdmin *keycloakadmin.Client, db
 		queries:       queries,
 		keycloakAdmin: keycloakAdmin,
 		dbPool:        dbPool,
+		authorizer:    auth.NewAuthorizer(queries),
 	}
 }
 

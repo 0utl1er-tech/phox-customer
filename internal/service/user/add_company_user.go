@@ -7,21 +7,16 @@ import (
 	"connectrpc.com/connect"
 	userv1 "github.com/0utl1er-tech/phox-customer/gen/pb/user/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
-	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 )
 
 func (s *UserService) AddCompanyUser(
 	ctx context.Context,
 	req *connect.Request[userv1.AddCompanyUserRequest],
 ) (*connect.Response[userv1.AddCompanyUserResponse], error) {
-	token, err := auth.AuthorizeUser(ctx)
+	// 会社にメンバーを足せるのは会社の owner だけ (DeleteCompanyUser と同じ)。
+	callerUser, err := s.authorizer.RequireCompanyOwner(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	callerUser, err := s.queries.GetUser(ctx, token.Subject())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("caller user not found: %w", err))
 	}
 
 	newUserID := req.Msg.GetUserId()
