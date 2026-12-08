@@ -26,9 +26,11 @@ const testKeyB64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 // 衝突しないようにする (件数アサートも避ける)。
 func newFixture(t *testing.T) (*mailbox.MailboxService, *db.Queries, db.User, db.User) {
 	t.Helper()
-	_, q := testutil.SetupTestDB(t)
+	pool, q := testutil.SetupTestDB(t)
 	cid := testutil.TestCompanyID(t, q)
 	owner := testutil.TestUser(t, q, "mb-owner-"+uuid.NewString(), cid)
+	// メールボックスを作れるのは会社の owner だけ。
+	testutil.SetUserRole(t, pool, owner.ID, db.RoleOwner)
 	other := testutil.TestUser(t, q, "mb-other-"+uuid.NewString(), cid)
 	cipher, err := crypto.NewCipherFromBase64(testKeyB64)
 	require.NoError(t, err)

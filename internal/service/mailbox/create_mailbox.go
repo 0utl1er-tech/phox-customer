@@ -12,7 +12,6 @@ import (
 	mailboxv1 "github.com/0utl1er-tech/phox-customer/gen/pb/mailbox/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/0utl1er-tech/phox-customer/internal/mailu"
-	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
@@ -28,23 +27,28 @@ func generatePassword() (string, error) {
 }
 
 // CreateMailbox registers a real mailbox (mailu account) the company owns.
-// Any authenticated company user may register one; the creator automatically
-// receives an owner MailboxPermit (mirrors CreateBook). The password is
-// encrypted at rest and never returned.
+// Only an owner of the company (User.role = owner) may register one; the
+// creator automatically receives an owner MailboxPermit (mirrors CreateBook).
+// The password is encrypted at rest and never returned.
+//
+// 既に mailu にあるアドレス (409) の扱い (2026-12 権限の穴ふさぎ):
+//   - 以前は黙ってパスワードを上書きして引き取っていた。これだと誰でも
+//     社員の既存メールボックス (joe@ など) を乗っ取れた。
+//   - 引き取り自体は正規の使い方がある (3de2584: 既存の joe@ を Phox に
+//     登録して送受信と全文取込みに使った)。そこで、今のパスワードを
+//     入力した時だけ登録し、mailu 側のパスワードは変えない。パスワードが
+//     違えば Phox からの送受信が失敗するだけで、箱は持ち主のまま。
+//   - パスワード無し (自動生成) で既存アドレスを指定したら断る。
 func (s *MailboxService) CreateMailbox(
 	ctx context.Context,
 	req *connect.Request[mailboxv1.CreateMailboxRequest],
 ) (*connect.Response[mailboxv1.CreateMailboxResponse], error) {
-	token, err := auth.AuthorizeUser(ctx)
+	// 会社のメールボックスを増やせるのは会社の owner だけ。
+	caller, err := s.authorizer.RequireCompanyOwner(ctx)
 	if err != nil {
 		return nil, err
 	}
-	callerID := token.Subject()
-
-	caller, err := s.queries.GetUser(ctx, callerID)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to get caller user: %w", err))
-	}
+	callerID := caller.ID
 
 	smtpUsername := strings.TrimSpace(req.Msg.SmtpUsername)
 	if smtpUsername == "" {
@@ -56,6 +60,7 @@ func (s *MailboxService) CreateMailbox(
 	//    知らなくてよい = Phox が完全に支配)。mailu にアカウントを作成する。
 	//  - provisioner なし: 既存アカウント登録モード。パスワードは必須。
 	password := req.Msg.Password
+	passwordGiven := password != ""
 	if password == "" {
 		if s.provisioner == nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument,
@@ -75,14 +80,13 @@ func (s *MailboxService) CreateMailbox(
 		// mailu にアカウントを作成 (enable_imap=true, allow_spoofing=false)。
 		if perr := s.provisioner.CreateUser(ctx, req.Msg.Address, password, req.Msg.DisplayName); perr != nil {
 			if errors.Is(perr, mailu.ErrConflict) {
-				// 既存アカウントを取り込む: Phox が確実に送受信できるよう、
-				// 入力 (または自動生成) パスワードで mailu 側の資格情報を揃える。
-				// 入力が現行パスワードと同じなら実質 no-op、違えば Phox が支配下に置く。
-				if serr := s.provisioner.SetPassword(ctx, req.Msg.Address, password); serr != nil {
-					return nil, connect.NewError(connect.CodeInternal,
-						fmt.Errorf("既存 mailu アカウントの取り込みに失敗しました (%s): %w", req.Msg.Address, serr))
+				// 既存アカウント: mailu 側のパスワードは変えない (上のコメント参照)。
+				if !passwordGiven {
+					return nil, connect.NewError(connect.CodeAlreadyExists,
+						fmt.Errorf("このアドレスは既にメールサーバーにあります。登録するには今のパスワードを入力してください"))
 				}
-				log.Info().Str("address", req.Msg.Address).Msg("mailbox: adopted existing mailu account")
+				log.Info().Str("address", req.Msg.Address).Str("caller", callerID).
+					Msg("mailbox: registered existing mailu account with caller-supplied password (no password change)")
 			} else {
 				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("mailu provision: %w", perr))
 			}
