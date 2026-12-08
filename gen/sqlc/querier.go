@@ -148,6 +148,8 @@ type Querier interface {
 	GetCompanySettings(ctx context.Context, id uuid.UUID) (GetCompanySettingsRow, error)
 	GetContact(ctx context.Context, id uuid.UUID) (Contact, error)
 	GetCustomer(ctx context.Context, id uuid.UUID) (GetCustomerRow, error)
+	// 権限確認用: 顧客の属する Book だけを引く (auth.CheckCustomerPermission)。
+	GetCustomerBookID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetCustomerByBookId(ctx context.Context, bookID uuid.UUID) (GetCustomerByBookIdRow, error)
 	GetCustomerCount(ctx context.Context, bookID uuid.UUID) (int64, error)
 	GetCustomerCountByAddress(ctx context.Context, arg GetCustomerCountByAddressParams) (int64, error)
@@ -204,6 +206,7 @@ type Querier interface {
 	ListActivitiesByCustomerID(ctx context.Context, arg ListActivitiesByCustomerIDParams) ([]ListActivitiesByCustomerIDRow, error)
 	// 全 company の active メールボックス (単一テナント運用では company フィルタ不要)。
 	ListAllActiveMailboxes(ctx context.Context) ([]Mailbox, error)
+	// 呼んだ人が Permit (viewer 以上) を持つ Book の顧客の連絡先だけを返す。
 	ListAllContacts(ctx context.Context, arg ListAllContactsParams) ([]ListAllContactsRow, error)
 	ListAllCustomers(ctx context.Context) ([]ListAllCustomersRow, error)
 	// Phase 28a: CreateCampaign の book_ids 展開用。指定 Book 群の全顧客を返す

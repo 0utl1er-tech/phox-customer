@@ -130,3 +130,26 @@ func TestCustomer(t *testing.T, q *db.Queries, bookID uuid.UUID) db.Customer {
 	}
 	return c
 }
+
+// TestCompany は使い捨ての会社を新しく作る (「別の会社の人」を作るため)。
+func TestCompany(t *testing.T, q *db.Queries) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	if _, err := q.CreateCompany(context.Background(), db.CreateCompanyParams{
+		ID:   id,
+		Name: "test-company-" + id.String()[:8],
+	}); err != nil {
+		t.Fatalf("create test company: %v", err)
+	}
+	return id
+}
+
+// SetUserRole は User.role (会社内の役割) を直接書き換える。sqlc に
+// 役割を変える query が無いので、テスト専用に生 SQL で行う。
+func SetUserRole(t *testing.T, pool *pgxpool.Pool, userID string, role db.Role) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE "User" SET role = $2 WHERE id = $1`, userID, role); err != nil {
+		t.Fatalf("set user role: %v", err)
+	}
+}

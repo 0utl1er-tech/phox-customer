@@ -154,3 +154,8 @@ LIMIT 1;
 SELECT id, book_id, name, corporation, mail, phone, address, category
 FROM "Customer"
 WHERE book_id = ANY(sqlc.arg(book_ids)::uuid[]);
+
+-- name: GetCustomerBookID :one
+-- 権限確認用: 顧客の属する Book だけを引く (auth.CheckCustomerPermission)。
+SELECT book_id FROM "Customer"
+WHERE id = $1;

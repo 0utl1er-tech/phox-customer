@@ -170,6 +170,19 @@ func (q *Queries) GetCustomer(ctx context.Context, id uuid.UUID) (GetCustomerRow
 	return i, err
 }
 
+const getCustomerBookID = `-- name: GetCustomerBookID :one
+SELECT book_id FROM "Customer"
+WHERE id = $1
+`
+
+// 権限確認用: 顧客の属する Book だけを引く (auth.CheckCustomerPermission)。
+func (q *Queries) GetCustomerBookID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getCustomerBookID, id)
+	var book_id uuid.UUID
+	err := row.Scan(&book_id)
+	return book_id, err
+}
+
 const getCustomerByBookId = `-- name: GetCustomerByBookId :one
 SELECT
     id,
