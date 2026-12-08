@@ -639,6 +639,15 @@ func main() {
 
 	// Phase 21: Zoom Webhook + SSE
 	mux.Handle("/webhook/zoom", zoomWebhook)
+	// 着信通知の購読は券必須 (2026-12 権限の穴ふさぎ。以前は ?email= だけで
+	// 誰でも購読できた)。券は Bearer 付きの POST /sse/calls/ticket で取る。
+	// 券の鍵は GCAL_TOKEN_KEY (起動時に必須) から用途別に導く。
+	sseTicketer, err := zoom.NewSSETicketerFromKey(cfg.GCalTokenKey)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Failed to build SSE ticketer")
+	}
+	sseHub.WithTicketer(sseTicketer)
+	mux.Handle("POST /sse/calls/ticket", zoom.SSETicketHandler(authInterceptor, sseTicketer))
 	mux.Handle("/sse/calls", sseHub)
 
 	// Phase 22b: 録音再生 streaming endpoint。

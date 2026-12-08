@@ -1,9 +1,11 @@
 package zoom_test
 
 import (
+	"bufio"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -73,24 +75,112 @@ func TestSSEHub_UnsubscribePreventsReceive(t *testing.T) {
 	}
 }
 
-func TestSSEHub_ServeHTTP_RequiresEmail(t *testing.T) {
-	hub := zoom.NewSSEHub()
-	req := httptest.NewRequest("GET", "/sse/calls", nil) // no email param
+// testSSEKey は券の鍵の元 (テスト専用の 32 byte、base64)。
+const testSSEKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+func newTicketHub(t *testing.T) (*zoom.SSEHub, *zoom.SSETicketer) {
+	t.Helper()
+	tk, err := zoom.NewSSETicketerFromKey(testSSEKey)
+	require.NoError(t, err)
+	return zoom.NewSSEHub().WithTicketer(tk), tk
+}
+
+func ticketQuery(t *testing.T, tk *zoom.SSETicketer, email string) string {
+	t.Helper()
+	ticket, _, err := tk.Issue("sub-"+email, email)
+	require.NoError(t, err)
+	return "/sse/calls?ticket=" + url.QueryEscape(ticket)
+}
+
+// 穴 6: 以前は認証無しで ?email= だけで購読できた。今は券が無ければ断る。
+func TestSSEHub_ServeHTTP_RejectsEmailOnly(t *testing.T) {
+	hub, _ := newTicketHub(t)
+	req := httptest.NewRequest("GET", "/sse/calls?email=victim@test.com", nil)
 	rec := httptest.NewRecorder()
 	hub.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, 0, hub.ClientCount())
+}
+
+// 券の検証器が付いていない hub は何も流さない (安全側が既定)。
+func TestSSEHub_ServeHTTP_NoTicketerRefuses(t *testing.T) {
+	hub := zoom.NewSSEHub()
+	req := httptest.NewRequest("GET", "/sse/calls?email=victim@test.com", nil)
+	rec := httptest.NewRecorder()
+	hub.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
+// 壊れた券・別の鍵で作った券・期限切れの券は断る。
+func TestSSEHub_ServeHTTP_RejectsBadTickets(t *testing.T) {
+	hub, tk := newTicketHub(t)
+
+	other, err := zoom.NewSSETicketerFromKey("YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=")
+	require.NoError(t, err)
+	foreign, _, err := other.Issue("sub-x", "x@test.com")
+	require.NoError(t, err)
+
+	restore := zoom.SetSSETicketTTLForTest(-time.Second)
+	expired, _, err := tk.Issue("sub-y", "y@test.com")
+	restore()
+	require.NoError(t, err)
+
+	for name, ticket := range map[string]string{
+		"garbage": "not-a-ticket",
+		"foreign": foreign,
+		"expired": expired,
+	} {
+		req := httptest.NewRequest("GET", "/sse/calls?ticket="+url.QueryEscape(ticket), nil)
+		rec := httptest.NewRecorder()
+		hub.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, name)
+	}
+}
+
+// 券の本人宛ての通知だけが届き、query に別の email を足しても宛先は変わらない。
+func TestSSEHub_ServeHTTP_TicketDecidesRecipient(t *testing.T) {
+	hub, tk := newTicketHub(t)
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET",
+		srv.URL+ticketQuery(t, tk, "Me@Test.com")+"&email=victim@test.com", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Eventually(t, func() bool { return hub.ClientCount() == 1 }, time.Second, 5*time.Millisecond)
+
+	hub.Broadcast("victim@test.com", zoom.CallNotification{Type: "ringing", CallID: "for-victim"})
+	hub.Broadcast("me@test.com", zoom.CallNotification{Type: "ringing", CallID: "for-me"})
+
+	r := bufio.NewReader(resp.Body)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		line, err := r.ReadString('\n')
+		require.NoError(t, err)
+		if strings.HasPrefix(line, "data: ") && strings.Contains(line, "call_id") {
+			assert.Contains(t, line, "for-me")
+			assert.NotContains(t, line, "for-victim")
+			return
+		}
+	}
+	t.Fatal("notification for the ticket holder was not delivered")
 }
 
 // 回帰: クライアント切断で SSE ハンドラが抜け、Unsubscribe されること。
 // 以前は r.Context().Done() だけに依存しており、プロキシ経由で Done が
 // 発火しないと goroutine と購読エントリがリークしていた (2026-07-02)。
 func TestSSEHub_ServeHTTP_UnsubscribesOnClientDisconnect(t *testing.T) {
-	hub := zoom.NewSSEHub()
+	hub, tk := newTicketHub(t)
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/sse/calls?email=disc@test.com", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+ticketQuery(t, tk, "disc@test.com"), nil)
 	require.NoError(t, err)
 
 	resp, err := http.DefaultClient.Do(req)
@@ -116,11 +206,11 @@ func TestSSEHub_ServeHTTP_HeartbeatDetectsDeadClient(t *testing.T) {
 	restore := zoom.SetSSEHeartbeatIntervalForTest(20 * time.Millisecond)
 	defer restore()
 
-	hub := zoom.NewSSEHub()
+	hub, tk := newTicketHub(t)
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/sse/calls?email=hb@test.com")
+	resp, err := http.Get(srv.URL + ticketQuery(t, tk, "hb@test.com"))
 	require.NoError(t, err)
 	buf := make([]byte, 64)
 	_, _ = resp.Body.Read(buf)
@@ -137,11 +227,11 @@ func TestSSEHub_ServeHTTP_MaxLifetime(t *testing.T) {
 	restore := zoom.SetSSEMaxLifetimeForTest(80 * time.Millisecond)
 	defer restore()
 
-	hub := zoom.NewSSEHub()
+	hub, tk := newTicketHub(t)
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/sse/calls?email=life@test.com")
+	resp, err := http.Get(srv.URL + ticketQuery(t, tk, "life@test.com"))
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Eventually(t, func() bool { return hub.ClientCount() == 1 }, time.Second, 5*time.Millisecond)

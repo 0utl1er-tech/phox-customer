@@ -55,6 +55,16 @@ type SSEHub struct {
 	mu      sync.RWMutex
 	clients map[string]map[chan CallNotification]bool // userEmail → set of channels
 	rdb     *redis.Client                             // nil で in-memory モード
+
+	// ticketer は /sse/calls?ticket= の券を検証する。nil の間は購読を
+	// 一切受け付けない (認証無しで流さない側を既定にする)。
+	ticketer *SSETicketer
+}
+
+// WithTicketer は券の検証器を付ける。main.go で必ず呼ぶ。
+func (h *SSEHub) WithTicketer(t *SSETicketer) *SSEHub {
+	h.ticketer = t
+	return h
 }
 
 // NewSSEHub は in-memory hub を返す (単 pod / dev / test 用)。
@@ -185,9 +195,10 @@ func (h *SSEHub) localBroadcast(userEmail string, n CallNotification) {
 	}
 }
 
-// ServeHTTP は `GET /sse/calls` の SSE endpoint。
-// クエリパラメータ `email` で購読対象ユーザーを指定する。
-// 認証は Keycloak JWT を Authorization ヘッダから検証する (呼び出し側で middleware 適用)。
+// ServeHTTP は `GET /sse/calls?ticket=...` の SSE endpoint。
+// 券は POST /sse/calls/ticket (Bearer 必須) で取る (sse_ticket.go 参照)。
+// 購読する宛先は券の中の本人で決まる。以前の `?email=` は無視する
+// (それだけで誰の通知でも購読できたため)。
 func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -195,9 +206,13 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userEmail := r.URL.Query().Get("email")
-	if userEmail == "" {
-		http.Error(w, "email query param required", http.StatusBadRequest)
+	if h.ticketer == nil {
+		http.Error(w, "call notifications are not configured", http.StatusServiceUnavailable)
+		return
+	}
+	userEmail, err := h.ticketer.Verify(r.URL.Query().Get("ticket"))
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
