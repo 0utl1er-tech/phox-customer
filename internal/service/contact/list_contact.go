@@ -6,7 +6,7 @@ import (
 
 	"connectrpc.com/connect"
 	contactv1 "github.com/0utl1er-tech/phox-customer/gen/pb/contact/v1"
-	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
+	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
 	"github.com/google/uuid"
 )
 
@@ -14,14 +14,12 @@ func (s *ContactService) ListContact(
 	ctx context.Context,
 	req *connect.Request[contactv1.ListContactRequest],
 ) (*connect.Response[contactv1.ListContactResponse], error) {
-	_, err := auth.AuthorizeUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	customerID, err := uuid.Parse(req.Msg.CustomerId)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("無効なcustomer_idです: %w", err))
+	}
+	if err := s.authorizer.CheckCustomerPermission(ctx, customerID, db.RoleViewer); err != nil {
+		return nil, err
 	}
 
 	contacts, err := s.queries.ListContacts(ctx, customerID)

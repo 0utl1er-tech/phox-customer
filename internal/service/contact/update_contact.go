@@ -14,6 +14,9 @@ func (server *ContactService) UpdateContact(ctx context.Context, req *connect.Re
 	if err != nil {
 		return nil, err
 	}
+	if _, err := server.authorizeContact(ctx, id, db.RoleEditor); err != nil {
+		return nil, err
+	}
 
 	// 空文字列は「未指定」として既存値を保持する (util.OptionalText の doc 参照)
 	result, err := server.queries.UpdateContact(ctx, db.UpdateContactParams{

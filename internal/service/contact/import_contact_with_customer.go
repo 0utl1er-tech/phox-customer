@@ -10,12 +10,17 @@ import (
 
 	contactv1 "github.com/0utl1er-tech/phox-customer/gen/pb/contact/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
+	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 )
 
 func (s *ContactService) ImportContactWithCustomer(
 	ctx context.Context,
 	req *connect.Request[contactv1.ImportContactWithCustomerRequest],
 ) (*connect.Response[contactv1.ImportContactWithCustomerResponse], error) {
+	if _, err := auth.AuthorizeUser(ctx); err != nil {
+		return nil, err
+	}
+
 	csvData := req.Msg.CsvData
 	if csvData == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, nil)
@@ -51,6 +56,9 @@ func (s *ContactService) ImportContactWithCustomer(
 	mailIdx := getIndex(headerIndex, "mail")
 	faxIdx := getIndex(headerIndex, "fax")
 
+	// 顧客ごとの権限確認の結果 (同じ顧客の行が続くので 1 回だけ引く)。
+	allowed := make(map[uuid.UUID]bool)
+
 	var importedCount int32
 	var failedCount int32
 	var errors []*contactv1.ImportContactError
@@ -74,6 +82,22 @@ func (s *ContactService) ImportContactWithCustomer(
 			errors = append(errors, &contactv1.ImportContactError{
 				LineNumber:   lineNumber,
 				ErrorMessage: "customer_idが不正なUUID形式です",
+			})
+			failedCount++
+			continue
+		}
+
+		// 顧客の Book に editor 以上が要る。無い顧客と権限の無い顧客は
+		// 同じ文言にする (ID の存在を探れないように)。
+		ok, checked := allowed[customerId]
+		if !checked {
+			ok = s.authorizer.CheckCustomerPermission(ctx, customerId, db.RoleEditor) == nil
+			allowed[customerId] = ok
+		}
+		if !ok {
+			errors = append(errors, &contactv1.ImportContactError{
+				LineNumber:   lineNumber,
+				ErrorMessage: "この顧客に連絡先を追加する権限がありません",
 			})
 			failedCount++
 			continue

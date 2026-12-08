@@ -15,6 +15,9 @@ func (server *ContactService) CreateContact(ctx context.Context, req *connect.Re
 	if err != nil {
 		return nil, err
 	}
+	if err := server.authorizer.CheckCustomerPermission(ctx, customerID, db.RoleEditor); err != nil {
+		return nil, err
+	}
 
 	var phone, mail, fax string
 	if req.Msg.Phone != nil {

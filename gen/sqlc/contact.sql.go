@@ -98,13 +98,16 @@ SELECT
   "Customer".corporation as customer_corporation
 FROM "Contact" 
 JOIN "Customer" ON "Contact".customer_id = "Customer".id
+JOIN "Permit" ON "Permit".book_id = "Customer".book_id
+  AND "Permit".user_id = $1
 ORDER BY "Contact".created_at DESC
-LIMIT $1 OFFSET $2
+LIMIT $3 OFFSET $2
 `
 
 type ListAllContactsParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
+	UserID     string `json:"user_id"`
+	PageOffset int32  `json:"page_offset"`
+	PageLimit  int32  `json:"page_limit"`
 }
 
 type ListAllContactsRow struct {
@@ -119,8 +122,9 @@ type ListAllContactsRow struct {
 	CustomerCorporation string    `json:"customer_corporation"`
 }
 
+// 呼んだ人が Permit (viewer 以上) を持つ Book の顧客の連絡先だけを返す。
 func (q *Queries) ListAllContacts(ctx context.Context, arg ListAllContactsParams) ([]ListAllContactsRow, error) {
-	rows, err := q.db.Query(ctx, listAllContacts, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listAllContacts, arg.UserID, arg.PageOffset, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}

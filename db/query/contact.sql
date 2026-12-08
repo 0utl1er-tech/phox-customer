@@ -40,5 +40,8 @@ SELECT
   "Customer".corporation as customer_corporation
 FROM "Contact" 
 JOIN "Customer" ON "Contact".customer_id = "Customer".id
+-- 呼んだ人が Permit (viewer 以上) を持つ Book の顧客の連絡先だけを返す。
+JOIN "Permit" ON "Permit".book_id = "Customer".book_id
+  AND "Permit".user_id = sqlc.arg(user_id)
 ORDER BY "Contact".created_at DESC
-LIMIT $1 OFFSET $2;
+LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);

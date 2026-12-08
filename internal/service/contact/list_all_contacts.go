@@ -6,12 +6,19 @@ import (
 	"connectrpc.com/connect"
 	contactv1 "github.com/0utl1er-tech/phox-customer/gen/pb/contact/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
+	"github.com/0utl1er-tech/phox-customer/internal/service/auth"
 )
 
 func (s *ContactService) ListAllContacts(
 	ctx context.Context,
 	req *connect.Request[contactv1.ListAllContactsRequest],
 ) (*connect.Response[contactv1.ListAllContactsResponse], error) {
+	// 呼んだ人が Permit を持つ Book の顧客の連絡先だけを返す (query 側で JOIN)。
+	token, err := auth.AuthorizeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	limit := req.Msg.Limit
 	if limit == 0 || limit > 100 {
 		limit = 100
@@ -19,8 +26,9 @@ func (s *ContactService) ListAllContacts(
 	offset := req.Msg.Offset
 
 	rows, err := s.queries.ListAllContacts(ctx, db.ListAllContactsParams{
-		Limit:  limit,
-		Offset: offset,
+		UserID:     token.Subject(),
+		PageLimit:  limit,
+		PageOffset: offset,
 	})
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
