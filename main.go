@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -311,6 +312,25 @@ func main() {
 		cfg.IMAPSentMailbox, cfg.IMAPInboxMailbox, cfg.IMAPPollInterval, cfg.IMAPIngestUserID,
 		queries, mailboxCipher, campaignNotifier,
 	)
+
+	// 既にある mailu アカウントを登録する時は、入力されたパスワードで
+	// IMAP LOGIN を 1 回だけ試して確かめる (取り込み worker と同じ接続先)。
+	// MAILU_IMAP_HOST が無い環境 (staging) では付けない。
+	if mailboxService != nil && cfg.MailuIMAPHost != "" {
+		imapBase := mail.IMAPConnBase{
+			Host:                  cfg.MailuIMAPHost,
+			Port:                  cfg.MailuIMAPPort,
+			TLSMode:               mail.IMAPTLSMode(cfg.MailuIMAPTLS),
+			TLSInsecureSkipVerify: cfg.IMAPTLSInsecureSkipVerify,
+		}
+		mailboxService.WithLoginVerifier(func(ctx context.Context, username, password string) error {
+			err := mail.VerifyIMAPLogin(ctx, imapBase, username, password)
+			if errors.Is(err, mail.ErrIMAPLoginRejected) {
+				return mailbox.ErrLoginRejected
+			}
+			return err
+		})
+	}
 
 	userService := user.NewUserService(queries, keycloakAdmin, connPool)
 	searchService := searchsvc.NewSearchService(queries, esClient)

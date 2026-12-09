@@ -36,8 +36,10 @@ func generatePassword() (string, error) {
 //     社員の既存メールボックス (joe@ など) を乗っ取れた。
 //   - 引き取り自体は正規の使い方がある (3de2584: 既存の joe@ を Phox に
 //     登録して送受信と全文取込みに使った)。そこで、今のパスワードを
-//     入力した時だけ登録し、mailu 側のパスワードは変えない。パスワードが
-//     違えば Phox からの送受信が失敗するだけで、箱は持ち主のまま。
+//     入力した時だけ登録し、mailu 側のパスワードは変えない。入力された
+//     パスワードは IMAP LOGIN で 1 回だけ確かめ、違えば登録しない
+//     (違うまま登録すると取り込み worker が失敗ログインを繰り返し、
+//     メールサーバー側の失敗ログイン制限に Phox が引っかかりうる)。
 //   - パスワード無し (自動生成) で既存アドレスを指定したら断る。
 func (s *MailboxService) CreateMailbox(
 	ctx context.Context,
@@ -85,13 +87,23 @@ func (s *MailboxService) CreateMailbox(
 					return nil, connect.NewError(connect.CodeAlreadyExists,
 						fmt.Errorf("このアドレスは既にメールサーバーにあります。登録するには今のパスワードを入力してください"))
 				}
+				// 入力されたパスワードでログインできるかを 1 回だけ確かめる。
+				if verr := s.checkExistingAccountPassword(ctx, req.Msg.Address, smtpUsername, password); verr != nil {
+					return nil, verr
+				}
 				log.Info().Str("address", req.Msg.Address).Str("caller", callerID).
-					Msg("mailbox: registered existing mailu account with caller-supplied password (no password change)")
+					Msg("mailbox: registered existing mailu account with verified password (no password change)")
 			} else {
 				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("mailu provision: %w", perr))
 			}
 		} else {
 			createdInMailu = true
+		}
+	} else if s.verifyLogin != nil {
+		// 既存アカウント登録モード (mailu 自動作成なし) でも、確かめる手段が
+		// あれば確かめる。無い環境 (staging 等) は従来どおり確かめずに登録する。
+		if verr := s.checkExistingAccountPassword(ctx, req.Msg.Address, smtpUsername, password); verr != nil {
+			return nil, verr
 		}
 	}
 

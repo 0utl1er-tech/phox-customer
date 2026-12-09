@@ -2,6 +2,7 @@ package mailbox
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -54,12 +55,33 @@ func newSvcWithProvisioner(t *testing.T, p mailuProvisioner) (*MailboxService, s
 	return svc, owner.ID
 }
 
+// fakeVerifier は IMAP LOGIN の確かめを記録するテスト用フェイク。
+// password と一致した時だけ通す。err を入れるとつながらない扱い。
+type fakeVerifier struct {
+	password string
+	err      error
+	calls    []string // username
+}
+
+func (f *fakeVerifier) verify(_ context.Context, username, password string) error {
+	f.calls = append(f.calls, username)
+	if f.err != nil {
+		return f.err
+	}
+	if password != f.password {
+		return ErrLoginRejected
+	}
+	return nil
+}
+
 // mailu に既に存在するアドレス (409) は、今のパスワードが入力された時だけ
 // 登録する。mailu 側のパスワードは変えない (以前は SetPassword で上書きして
-// 引き取っていた = 既存の箱の乗っ取り)。
+// 引き取っていた = 既存の箱の乗っ取り)。パスワードは IMAP LOGIN 1 回で確かめる。
 func TestCreateMailbox_RegistersExistingMailuAccountWithoutPasswordChange(t *testing.T) {
 	fp := &fakeProvisioner{createErr: mailu.ErrConflict}
 	svc, ownerID := newSvcWithProvisioner(t, fp)
+	fv := &fakeVerifier{password: "existing-pw"}
+	svc.WithLoginVerifier(fv.verify)
 	ctx := testutil.AuthContext(t, ownerID, "owner@test.com")
 	addr := "info-" + uuid.NewString() + "@0utl1er.tech"
 
@@ -72,6 +94,7 @@ func TestCreateMailbox_RegistersExistingMailuAccountWithoutPasswordChange(t *tes
 	assert.Empty(t, fp.setPw, "既存アカウントのパスワードは変えない")
 	assert.Empty(t, fp.created, "既存なので CreateUser は成功していない")
 	assert.Empty(t, fp.deleted, "既存アカウントは削除しない")
+	assert.Len(t, fv.calls, 1, "ログインの確かめは 1 回だけ")
 
 	// DB に登録され、パスワードは暗号化されている。
 	mbID, _ := uuid.Parse(resp.Msg.Mailbox.Id)
@@ -125,4 +148,56 @@ func TestCreateMailbox_CreatesNewMailuAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{addr}, fp.created, "新規は CreateUser で作る")
 	assert.Empty(t, fp.setPw, "新規作成では SetPassword しない")
+}
+
+// 既にあるアドレスに違うパスワードを入れたら登録しない。DB にも残さない
+// (違うまま登録すると取り込み worker が失敗ログインを繰り返す)。
+func TestCreateMailbox_ExistingAccountWrongPasswordRefused(t *testing.T) {
+	fp := &fakeProvisioner{createErr: mailu.ErrConflict}
+	svc, ownerID := newSvcWithProvisioner(t, fp)
+	fv := &fakeVerifier{password: "right"}
+	svc.WithLoginVerifier(fv.verify)
+	ctx := testutil.AuthContext(t, ownerID, "owner@test.com")
+	addr := "joe-" + uuid.NewString() + "@0utl1er.tech"
+
+	_, err := svc.CreateMailbox(ctx, connect.NewRequest(&mailboxv1.CreateMailboxRequest{
+		Address: addr, Password: "guess",
+	}))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	assert.NotContains(t, err.Error(), "guess", "パスワードをエラー文に出さない")
+	assert.Empty(t, fp.setPw)
+	all, lerr := svc.queries.ListAllActiveMailboxes(ctx)
+	require.NoError(t, lerr)
+	for _, mb := range all {
+		assert.NotEqual(t, addr, mb.Address, "登録されていない")
+	}
+
+	// 4 回目以降は回数制限 (メールサーバーへ失敗ログインを打ち続けない)。
+	for i := 0; i < 2; i++ {
+		_, err = svc.CreateMailbox(ctx, connect.NewRequest(&mailboxv1.CreateMailboxRequest{Address: addr, Password: "guess"}))
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	}
+	_, err = svc.CreateMailbox(ctx, connect.NewRequest(&mailboxv1.CreateMailboxRequest{Address: addr, Password: "right"}))
+	assert.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+	assert.Len(t, fv.calls, 3, "IMAP LOGIN は 3 回まで")
+}
+
+// メールサーバーにつながらない時は Unavailable (パスワード違いとは区別)。
+// 確かめる手段が無い時は既存アカウントを登録しない。
+func TestCreateMailbox_ExistingAccountCannotVerify(t *testing.T) {
+	fp := &fakeProvisioner{createErr: mailu.ErrConflict}
+	svc, ownerID := newSvcWithProvisioner(t, fp)
+	ctx := testutil.AuthContext(t, ownerID, "owner@test.com")
+
+	_, err := svc.CreateMailbox(ctx, connect.NewRequest(&mailboxv1.CreateMailboxRequest{
+		Address: "a-" + uuid.NewString() + "@0utl1er.tech", Password: "pw",
+	}))
+	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err), "確かめる手段が無い")
+
+	svc.WithLoginVerifier((&fakeVerifier{err: errors.New("dial tcp: connection refused")}).verify)
+	_, err = svc.CreateMailbox(ctx, connect.NewRequest(&mailboxv1.CreateMailboxRequest{
+		Address: "b-" + uuid.NewString() + "@0utl1er.tech", Password: "pw",
+	}))
+	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
 }
