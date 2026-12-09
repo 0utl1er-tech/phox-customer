@@ -545,8 +545,8 @@ type ImportBookRequest struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	FileName    string                 `protobuf:"bytes,1,opt,name=file_name,json=fileName,proto3" json:"file_name,omitempty"`
 	FileContent []byte                 `protobuf:"bytes,2,opt,name=file_content,json=fileContent,proto3" json:"file_content,omitempty"`
-	// サーバーは無視する。owner は常にトークンの本人 (画面は今も送ってくるが、
-	// 他人を owner にした Book を作れないようにする。2026-12 権限の穴ふさぎ)。
+	// 空ならトークンの本人が owner。本人以外は同じ会社の人だけ指定できる
+	// (リード投函バッチが人間のオペレーターを owner にする。2026-12)。
 	OwnerId       string `protobuf:"bytes,3,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

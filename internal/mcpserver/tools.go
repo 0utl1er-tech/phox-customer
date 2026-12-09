@@ -357,9 +357,9 @@ func addTools(s *mcp.Server, deps Deps) {
 		if strings.TrimSpace(in.CSVContent) == "" {
 			return nil, nil, fmt.Errorf("csv_content: required")
 		}
-		// owner はツール引数ではなく認証済みトークンの subject。ImportBook RPC
-		// 自体も owner_id を無視してトークンの本人を owner にする (2026-12)。
-		// ここでも本人を渡しておく (画面と同じ送り方)。
+		// owner はツール引数ではなく認証済みトークンの subject。呼び出し元が
+		// 他人を owner に指定できてはいけない (ImportBook RPC は同じ会社の人なら
+		// owner_id に指定できるので、ここで本人に固定するのが MCP 経路の境界)。
 		token, err := auth.AuthorizeUser(ctx)
 		if err != nil {
 			return nil, nil, err

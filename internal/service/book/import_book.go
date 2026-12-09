@@ -19,16 +19,18 @@ import (
 )
 
 func (s *BookService) ImportBook(ctx context.Context, req *connect.Request[bookv1.ImportBookRequest]) (*connect.Response[bookv1.ImportBookResponse], error) {
-	// owner は常にトークンの本人。リクエストの owner_id は無視する
-	// (以前はその値で owner を決めていたので、他人名義の Book を作れた)。
 	payload, err := auth.AuthorizeUser(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ownerID := payload.Subject()
 
 	if req.Msg.GetFileName() == "" || req.Msg.GetFileContent() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("file_name and file_content are required"))
+	}
+
+	ownerID, err := s.resolveImportOwner(ctx, payload.Subject(), req.Msg.GetOwnerId())
+	if err != nil {
+		return nil, err
 	}
 
 	// Create a new book
@@ -291,4 +293,34 @@ func getStringValue(record []string, colIndex int) string {
 		return strings.TrimSpace(record[colIndex])
 	}
 	return ""
+}
+
+// resolveImportOwner は取り込んだ Book の owner を決める。
+//
+//   - owner_id が空か本人なら本人。
+//   - 本人以外を指定できるのは、その人が呼んだ人と同じ会社に居る時だけ。
+//
+// 本人以外を指定する正規の使い方がある: リード自動投函のバッチ
+// (Keycloak client phox-batch、Permit を持たないサービスアカウント) は
+// owner_id に人間のオペレーターを入れて ImportBook を呼ぶ。owner を
+// バッチ自身にすると、人の画面に GM_ の Book が出ず、自動下書き
+// (作成者に editor 以上が要る) も黙って止まる。
+//
+// 以前は owner_id を何の確かめも無く信じていたので、別の会社の人を
+// owner にした Book を作れた。会社をまたぐ指定と、居ない人の指定を断る。
+func (s *BookService) resolveImportOwner(ctx context.Context, callerID, ownerID string) (string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" || ownerID == callerID {
+		return callerID, nil
+	}
+	caller, err := s.queries.GetUser(ctx, callerID)
+	if err != nil {
+		return "", connect.NewError(connect.CodePermissionDenied, fmt.Errorf("caller user not found"))
+	}
+	owner, err := s.queries.GetUser(ctx, ownerID)
+	if err != nil || owner.CompanyID != caller.CompanyID {
+		// 居ない人と別の会社の人は同じ返事にする (ID を探れないように)。
+		return "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("owner_id は同じ会社のユーザーを指定してください"))
+	}
+	return ownerID, nil
 }

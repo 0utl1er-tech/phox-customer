@@ -114,30 +114,60 @@ func TestAddBookUser_StillWorks(t *testing.T) {
 	requireCode(t, connect.CodePermissionDenied, err)
 }
 
-// 穴 2: ImportBook はリクエストの owner_id で owner を決めていた。
-// 今は owner_id を無視し、常にトークンの本人が owner になる。
-func TestImportBook_OwnerIsCaller(t *testing.T) {
+// 穴 2: ImportBook はリクエストの owner_id を確かめずに信じていたので、
+// 別の会社の人を owner にした Book を作れた。今は owner_id が空か本人なら
+// 本人、本人以外は同じ会社の人だけ。
+//
+// 本人以外を指定する正規の使い方: リード投函バッチ (phox-batch、Permit を
+// 持たないサービスアカウント) が人間のオペレーターを owner にして呼ぶ。
+// ここが本人に固定されると GM_ の Book が人の画面に出ず、自動下書きも止まる。
+func TestImportBook_OwnerID(t *testing.T) {
 	e := newEnv(t)
 	p := e.seed()
+	csv := []byte("name,phone\n株式会社テスト,03-0000-0000\n")
 
-	resp, err := e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
-		FileName:    "authz-import.csv",
-		FileContent: []byte("name,phone\n株式会社テスト,03-0000-0000\n"),
-		OwnerId:     p.owner, // 他人を owner に指定しても無視される
+	// バッチと同じ形: Permit も User 行も無いサービスアカウント (初回で JIT 作成)
+	// が、同じ会社の人間を owner に指定する。
+	batch := "service-account-phox-batch-" + uuid.NewString()[:8]
+	resp, err := e.book.ImportBook(t.Context(), as(e, batch, &bookv1.ImportBookRequest{
+		FileName: "GM_authz_test.csv", FileContent: csv, OwnerId: p.staff,
 	}))
 	require.NoError(t, err)
 	bookID, err := uuid.Parse(resp.Msg.BookId)
 	require.NoError(t, err)
-
 	role, err := e.q.CheckUserRoleForBook(t.Context(), db.CheckUserRoleForBookParams{BookID: bookID, UserID: p.staff})
 	require.NoError(t, err)
-	assert.Equal(t, db.RoleOwner, role, "取り込んだ本人が owner")
-	_, err = e.q.CheckUserRoleForBook(t.Context(), db.CheckUserRoleForBookParams{BookID: bookID, UserID: p.owner})
-	assert.Error(t, err, "owner_id に書いた人には権限が付かない")
+	assert.Equal(t, db.RoleOwner, role, "owner_id に書いた同じ会社の人が owner")
+	_, err = e.q.CheckUserRoleForBook(t.Context(), db.CheckUserRoleForBookParams{BookID: bookID, UserID: batch})
+	assert.Error(t, err, "バッチ自身には権限が付かない (以前と同じ)")
 
-	// 画面は今 owner_id に自分の sub を送っている。そのままで通る。
-	_, err = e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
-		FileName: "authz-import2.csv", FileContent: []byte("name\nA\n"), OwnerId: p.staff,
+	// 画面と MCP は owner_id に自分の sub を送る。
+	resp, err = e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
+		FileName: "authz-import2.csv", FileContent: csv, OwnerId: p.staff,
 	}))
 	require.NoError(t, err)
+	bookID, _ = uuid.Parse(resp.Msg.BookId)
+	role, err = e.q.CheckUserRoleForBook(t.Context(), db.CheckUserRoleForBookParams{BookID: bookID, UserID: p.staff})
+	require.NoError(t, err)
+	assert.Equal(t, db.RoleOwner, role)
+
+	// 空なら本人。
+	resp, err = e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
+		FileName: "authz-import3.csv", FileContent: csv,
+	}))
+	require.NoError(t, err)
+	bookID, _ = uuid.Parse(resp.Msg.BookId)
+	role, err = e.q.CheckUserRoleForBook(t.Context(), db.CheckUserRoleForBookParams{BookID: bookID, UserID: p.staff})
+	require.NoError(t, err)
+	assert.Equal(t, db.RoleOwner, role)
+
+	// 別の会社の人・居ない人は断る (どちらも同じ返事)。
+	_, err = e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
+		FileName: "authz-x.csv", FileContent: csv, OwnerId: p.outsider,
+	}))
+	requireCode(t, connect.CodeInvalidArgument, err, "別の会社の人を owner にできない")
+	_, err = e.book.ImportBook(t.Context(), as(e, p.staff, &bookv1.ImportBookRequest{
+		FileName: "authz-y.csv", FileContent: csv, OwnerId: "no-such-user-" + uuid.NewString(),
+	}))
+	requireCode(t, connect.CodeInvalidArgument, err, "居ない人を owner にできない")
 }
