@@ -1,12 +1,14 @@
 package authztest
 
 import (
+	"sync"
 	"testing"
 
 	"connectrpc.com/connect"
 	bookv1 "github.com/0utl1er-tech/phox-customer/gen/pb/book/v1"
 	permitv1 "github.com/0utl1er-tech/phox-customer/gen/pb/permit/v1"
 	db "github.com/0utl1er-tech/phox-customer/gen/sqlc"
+	"github.com/0utl1er-tech/phox-customer/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -170,4 +172,55 @@ func TestImportBook_OwnerID(t *testing.T) {
 		FileName: "authz-y.csv", FileContent: csv, OwnerId: "no-such-user-" + uuid.NewString(),
 	}))
 	requireCode(t, connect.CodeInvalidArgument, err, "居ない人を owner にできない")
+}
+
+// 2 人の owner が同時に互いを外す・下げると、確かめと書き込みの間に
+// 隙があると owner が 0 人になる。何度回しても 1 人は残ること。
+// owner が 2 人居る時に自分を外すのは正規の使い方 (通る)。
+func TestPermit_LastOwnerUnderRace(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 20; i++ {
+		p := e.seed()
+		second := "az-owner2-" + uuid.NewString()[:8]
+		testutil.TestUser(t, e.q, second, e.companyID)
+		secondPermit := e.grant(p.bookID, second, db.RoleOwner)
+
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if i%2 == 0 {
+				_, errs[0] = e.permit.DeletePermit(t.Context(), as(e, p.owner, &permitv1.DeletePermitRequest{Id: secondPermit.String()}))
+			} else {
+				_, errs[0] = e.permit.UpdatePermit(t.Context(), as(e, p.owner, &permitv1.UpdatePermitRequest{Id: secondPermit.String(), Role: permitv1.Role_ROLE_VIEWER}))
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			// もう 1 人の owner が、同時に最初の owner を外す (外し合い)。
+			_, errs[1] = e.permit.DeletePermit(t.Context(), as(e, second, &permitv1.DeletePermitRequest{Id: p.ownerPermit.String()}))
+		}()
+		wg.Wait()
+
+		permits, err := e.q.ListPermits(t.Context(), p.bookID)
+		require.NoError(t, err)
+		owners := 0
+		for _, pm := range permits {
+			if pm.Role == db.RoleOwner {
+				owners++
+			}
+		}
+		require.GreaterOrEqual(t, owners, 1, "round %d: owner が 0 人になった (errs=%v)", i, errs)
+	}
+
+	// 逐次: owner が 2 人なら片方は自分を外せる。
+	p := e.seed()
+	second := "az-owner2-" + uuid.NewString()[:8]
+	testutil.TestUser(t, e.q, second, e.companyID)
+	secondPermit := e.grant(p.bookID, second, db.RoleOwner)
+	_, err := e.permit.DeletePermit(t.Context(), as(e, second, &permitv1.DeletePermitRequest{Id: secondPermit.String()}))
+	require.NoError(t, err)
+	_, err = e.permit.DeletePermit(t.Context(), as(e, p.owner, &permitv1.DeletePermitRequest{Id: p.ownerPermit.String()}))
+	requireCode(t, connect.CodeFailedPrecondition, err, "残った 1 人は外せない")
 }

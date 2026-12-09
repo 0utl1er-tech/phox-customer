@@ -88,6 +88,12 @@ type Querier interface {
 	DeleteMailbox(ctx context.Context, id uuid.UUID) error
 	DeleteMailboxPermit(ctx context.Context, arg DeleteMailboxPermitParams) error
 	DeletePermit(ctx context.Context, id uuid.UUID) error
+	// 最後の owner を守る変更・削除 (permit サービスの UpdatePermit / DeletePermit)。
+	// 同じ Book の owner の行を FOR UPDATE で押さえてから数えるので、2 人の
+	// owner が同時に互いを (または自分を) 下げても、後から来た方は先の変更が
+	// 確定した後の人数で判定され、owner が 0 人にはならない。
+	// 条件を満たさない時は 0 行 (呼び出し側で「最後の owner」として断る)。
+	DeletePermitKeepingOwner(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteRedial(ctx context.Context, id uuid.UUID) error
 	DeleteStatus(ctx context.Context, id uuid.UUID) error
 	DeleteSuppression(ctx context.Context, id uuid.UUID) error
@@ -318,6 +324,7 @@ type Querier interface {
 	UpdateMailbox(ctx context.Context, arg UpdateMailboxParams) (Mailbox, error)
 	UpdateMailboxPermitRole(ctx context.Context, arg UpdateMailboxPermitRoleParams) (MailboxPermit, error)
 	UpdatePermit(ctx context.Context, arg UpdatePermitParams) (Permit, error)
+	UpdatePermitRoleKeepingOwner(ctx context.Context, arg UpdatePermitRoleKeepingOwnerParams) (Permit, error)
 	UpdateRedial(ctx context.Context, arg UpdateRedialParams) (Redial, error)
 	UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Status, error)
 	UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error)

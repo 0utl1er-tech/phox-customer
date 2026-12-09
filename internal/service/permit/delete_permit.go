@@ -20,16 +20,14 @@ func (server *PermitService) DeletePermit(ctx context.Context, req *connect.Requ
 	if err != nil {
 		return nil, err
 	}
-	last, err := server.isLastOwner(ctx, target)
+	// 最後の owner の守りは SQL 1 文で行う (同時に 2 人が外し合っても
+	// owner が 0 人にならないよう、owner の行を押さえてから数える)。
+	n, err := server.queries.DeletePermitKeepingOwner(ctx, target.ID)
 	if err != nil {
-		return nil, err
-	}
-	if last {
-		return nil, errLastOwner
-	}
-
-	if err := server.queries.DeletePermit(ctx, id); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if n == 0 {
+		return nil, errLastOwner
 	}
 	return connect.NewResponse(&permitv1.DeletePermitResponse{
 		Id: req.Msg.Id,

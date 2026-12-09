@@ -92,6 +92,34 @@ func (q *Queries) DeletePermit(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const deletePermitKeepingOwner = `-- name: DeletePermitKeepingOwner :execrows
+
+WITH target AS (
+  SELECT t.book_id, t.role FROM "Permit" t WHERE t.id = $1
+), owners AS (
+  SELECT o.id FROM "Permit" o
+  WHERE o.book_id = (SELECT book_id FROM target) AND o.role = 'owner'
+  ORDER BY o.id
+  FOR UPDATE
+)
+DELETE FROM "Permit"
+WHERE "Permit".id = $1
+  AND ((SELECT role FROM target) <> 'owner' OR (SELECT count(*) FROM owners) > 1)
+`
+
+// 最後の owner を守る変更・削除 (permit サービスの UpdatePermit / DeletePermit)。
+// 同じ Book の owner の行を FOR UPDATE で押さえてから数えるので、2 人の
+// owner が同時に互いを (または自分を) 下げても、後から来た方は先の変更が
+// 確定した後の人数で判定され、owner が 0 人にはならない。
+// 条件を満たさない時は 0 行 (呼び出し側で「最後の owner」として断る)。
+func (q *Queries) DeletePermitKeepingOwner(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePermitKeepingOwner, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getPermit = `-- name: GetPermit :one
 SELECT id, book_id, user_id, role, updated_at, created_at FROM "Permit" 
 WHERE id = $1
@@ -260,6 +288,43 @@ type UpdatePermitParams struct {
 
 func (q *Queries) UpdatePermit(ctx context.Context, arg UpdatePermitParams) (Permit, error) {
 	row := q.db.QueryRow(ctx, updatePermit, arg.Role, arg.UserID, arg.ID)
+	var i Permit
+	err := row.Scan(
+		&i.ID,
+		&i.BookID,
+		&i.UserID,
+		&i.Role,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updatePermitRoleKeepingOwner = `-- name: UpdatePermitRoleKeepingOwner :one
+WITH target AS (
+  SELECT t.book_id, t.role FROM "Permit" t WHERE t.id = $2
+), owners AS (
+  SELECT o.id FROM "Permit" o
+  WHERE o.book_id = (SELECT book_id FROM target) AND o.role = 'owner'
+  ORDER BY o.id
+  FOR UPDATE
+)
+UPDATE "Permit"
+SET role = $1::role
+WHERE "Permit".id = $2
+  AND ($1::role = 'owner'
+       OR (SELECT role FROM target) <> 'owner'
+       OR (SELECT count(*) FROM owners) > 1)
+RETURNING id, book_id, user_id, role, updated_at, created_at
+`
+
+type UpdatePermitRoleKeepingOwnerParams struct {
+	NewRole Role      `json:"new_role"`
+	ID      uuid.UUID `json:"id"`
+}
+
+func (q *Queries) UpdatePermitRoleKeepingOwner(ctx context.Context, arg UpdatePermitRoleKeepingOwnerParams) (Permit, error) {
+	row := q.db.QueryRow(ctx, updatePermitRoleKeepingOwner, arg.NewRole, arg.ID)
 	var i Permit
 	err := row.Scan(
 		&i.ID,

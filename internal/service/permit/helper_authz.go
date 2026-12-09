@@ -49,21 +49,3 @@ func (server *PermitService) loadPermitAsOwner(ctx context.Context, id uuid.UUID
 
 // errLastOwner は Book から owner が居なくなる変更を断るときのエラー。
 var errLastOwner = connect.NewError(connect.CodeFailedPrecondition, errors.New("最後のオーナーの権限は外せません"))
-
-// isLastOwner は p が owner で、その Book の owner が p しか居ないかを返す。
-func (server *PermitService) isLastOwner(ctx context.Context, p db.Permit) (bool, error) {
-	if p.Role != db.RoleOwner {
-		return false, nil
-	}
-	permits, err := server.queries.ListPermits(ctx, p.BookID)
-	if err != nil {
-		return false, connect.NewError(connect.CodeInternal, fmt.Errorf("list permits: %w", err))
-	}
-	owners := 0
-	for _, q := range permits {
-		if q.Role == db.RoleOwner {
-			owners++
-		}
-	}
-	return owners <= 1, nil
-}
